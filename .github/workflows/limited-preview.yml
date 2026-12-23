@@ -1,14 +1,7 @@
-name: Build upstream Limited Services preview
+name: Build Limited Services account UI fix
 on:
   push:
-    branches: [reviewer/limited-preview]
-  workflow_dispatch:
-    inputs:
-      upstream_ref:
-        description: "Official microg/GmsCore master, a release tag, or full commit SHA"
-        required: true
-        default: master
-        type: string
+    branches: [reviewer/limited-account-ui]
 permissions:
   contents: read
 jobs:
@@ -16,35 +9,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - name: Check out the build helper
+      - name: Check out the exact fork commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          path: helper
-          sparse-checkout: tools/limited
-      - name: Validate upstream ref format
-        env:
-          REF: ${{ inputs.upstream_ref || 'master' }}
-        run: '[[ "$REF" == master || "$REF" =~ ^v[0-9]+(\.[0-9]+){3}$ || "$REF" =~ ^[0-9a-fA-F]{40}$ ]]'
-      - name: Check out official upstream source and version tags
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: microg/GmsCore
-          ref: ${{ inputs.upstream_ref || 'master' }}
           path: upstream
           fetch-depth: 0
-          persist-credentials: false
-      - name: Require upstream master history
-        working-directory: upstream
-        run: git merge-base --is-ancestor HEAD refs/remotes/origin/master
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
       - name: Test helper and select SDK packages
         run: |
-          python3 -B -m unittest discover -s helper/tools/limited -v
-          python3 helper/tools/limited/build.py sdk-packages --source upstream > "$RUNNER_TEMP/packages"
+          python3 -B -m unittest discover -s upstream/tools/limited -v
+          python3 upstream/tools/limited/build.py sdk-packages --source upstream > "$RUNNER_TEMP/packages"
           mapfile -t packages < "$RUNNER_TEMP/packages"
           missing=()
           for package in "${packages[@]}"; do
@@ -56,7 +34,7 @@ jobs:
             sdkmanager "${missing[@]}" </dev/null
           fi
       - name: Build and verify the APK
-        run: python3 helper/tools/limited/build.py build --source upstream --output dist
+        run: python3 upstream/tools/limited/build.py build --source upstream --output dist
       - name: Upload debug APK and verification receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
