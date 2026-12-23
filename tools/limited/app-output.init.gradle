@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Only the output destination changes. Variant selection, manifests, source and signing stay upstream's.
+gradle.beforeProject { project ->
+    if (project.path == ':play-services-core') {
+        project.layout.buildDirectory.set(new File(System.getenv('MICROG_LIMITED_BUILD_DIR')))
+    }
+}

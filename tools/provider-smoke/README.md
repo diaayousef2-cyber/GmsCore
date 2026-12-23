@@ -1,0 +1,43 @@
+# Android 12: ordinary provider-binding smoke test
+
+This optional test is for upstream **Limited Services** (`org.microg.gms`). It uses a separate, permissionless Android test app. No source or binary changes to GmsCore or a client app are involved. The probe is *not* a converter or a Google app.
+
+It checks that the installed, user-space provider is the exact monolithic APK you supply: Android's current signing certificate and the installed base APK's SHA-256 must match. It resolves the published Places GeoData action in that package and binds explicitly to `org.microg.gms.places.GeoDataService` from a different app UID. It verifies that the Binder responds and identifies the expected `IGmsServiceBroker` interface, then unbinds. The manifest contains an exact package visibility query, not a broad package-list permission. It does not request a location, contact Google, access accounts, perform a Places query, or change platform authorization.
+
+**PASS means discovery and binding succeeded for this service only.** It does not establish login, data-plane API behavior, compatibility with an existing Google/ReVanced client, or feature parity with another distribution. If a particular APK expects a different package or authority it may not see this provider.
+
+## Windows / PowerShell
+
+Requires Python 3.8+, JDK 17, Android SDK Platform 35 and Build-Tools 34+; Platform-Tools (adb) are needed only to run. Set `ANDROID_HOME` and `JAVA_HOME`, or pass `--sdk` / `--jdk` after the subcommand. SDKs in paths with spaces are supported. No Gradle project, Maven downloads, special ADB permissions, root or Google account needed.
+
+From the repository root:
+
+```powershell
+py -3 tools/provider-smoke/probe.py build
+```
+
+Result: `build/provider-smoke/provider-smoke.apk`. This produces a test-only APK locally, checks its package, lack of requested permissions and Android signature, and prints its hash. A distinct, disposable test key stays under that ignored build folder so *this probe only* can receive a repeat install on the same development setup. Do not use it for signing the provider or a release. If you remove this test key later, Android may refuse a test-app update; the script never uninstalls anything.
+
+## Run on a chosen test device
+
+1. Use an Android 12 test device/emulator you control. The supplied provider APK must already be installed as a normal user app there. Keep a trusted local copy of that same APK. Do not uninstall a working provider just to run this probe.
+2. Find the permitted test serial using `adb devices`, not a device IP guessed from the network. The script requires an explicit serial and does not search or pair with devices.
+3. Replace the example serial and APK path. `--install-probe` installs only the test APK built above. Omit it on subsequent runs when the probe is already installed. No permission grants, uninstall, or provider installation are performed.
+
+```powershell
+py -3 tools/provider-smoke/probe.py run --serial "emulator-5554" --provider-apk "C:\path\to\org.microg.gms-user.apk" --install-probe
+if ($LASTEXITCODE -ne 0) { throw "Provider binding was not verified." }
+```
+
+If adb is not under the SDK's `platform-tools`, pass `--adb "C:\path\to\adb.exe"`. Pass `--build-tools 34.0.0` to select a specific installed version. Do **not** supply an APK from an untrusted source as your identity reference. The tool verifies its APK signature but does not decide whose key you should trust.
+
+A pass requires explicit `verdict=PASS` and successful instrumentation completion. Unavailable provider, mismatched signer or bytes, more than one matching service, different component or Binder interface, missing test app, denied access and timeouts all fail; no fallback or permission changes are attempted. On a disposable emulator, run once with the provider absent (keep the trusted reference APK on the host): the test must fail. Installing the exact provider there and rerunning must pass before claiming runtime support. For version mismatch, supply a different trusted build while leaving the original installed; the test must fail, even if the signer is identical.
+
+The test app can be removed explicitly from the selected test device: `adb -s emulator-5554 uninstall io.github.diaayousef2.gmsprobe`. This is never automatic and does not touch provider data.
+
+## Protocol references
+
+- [Upstream GeoData service declaration](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-core/src/main/AndroidManifest.xml#L251-L256)
+- [Implementation and base class](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-core/src/main/java/org/microg/gms/places/GeoDataService.java), [Binder returned by onBind](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-base/core/src/main/java/org/microg/gms/BaseService.java#L60-L65)
+
+If upstream changes its service contract, investigate a failure and review these references before changing the test. Do not loosen identity checks merely to get a pass.
