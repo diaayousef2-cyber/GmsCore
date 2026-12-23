@@ -1,10 +1,12 @@
-# Android 12: ordinary provider-binding smoke test
+# Android 12: ordinary provider-binding and Settings routing smoke test
 
 This optional test is for upstream **Limited Services** (`org.microg.gms`). It uses a separate, permissionless Android test app. No source or binary changes to GmsCore or a client app are involved. The probe is *not* a converter or a Google app.
 
 It checks that the installed, user-space provider is the exact monolithic APK you supply: Android's current signing certificate and the installed base APK's SHA-256 must match. It resolves the published Places GeoData action in that package and binds explicitly to `org.microg.gms.places.GeoDataService` from a different app UID. It verifies that the Binder responds and identifies the expected `IGmsServiceBroker` interface, then unbinds. The manifest contains an exact package visibility query, not a broad package-list permission. It does not request a location, contact Google, access accounts, perform a Places query, or change platform authorization.
 
-**PASS means discovery and binding succeeded for this service only.** It does not establish login, data-plane API behavior, compatibility with an existing Google/ReVanced client, or feature parity with another distribution. If a particular APK expects a different package or authority it may not see this provider.
+The probe also reads the installed provider's accounts preference XML. It locates the Add account row by its title resource (not its translated text), uses Android's own preference intent parser to resolve the compiled target, and checks that PackageManager resolves it to an enabled `org.microg.gms/.auth.login.LoginActivity` owned by that provider's UID. Hard-coding another package is a failure even if that package is also installed. The probe does **not** launch the activity or read account data.
+
+**PASS means the Add account row resolves to the provider's activity and discovery and binding succeeded for this one service.** It does not establish that the screen renders or login succeeds, data-plane API behavior, compatibility with an existing Google/ReVanced client, or feature parity with another distribution. If a particular APK expects a different package or authority it may not see this provider.
 
 ## Windows / PowerShell
 
@@ -26,7 +28,7 @@ Result: `build/provider-smoke/provider-smoke.apk`. This produces a test-only APK
 
 ```powershell
 py -3 tools/provider-smoke/probe.py run --serial "emulator-5554" --provider-apk "C:\path\to\org.microg.gms-user.apk" --install-probe
-if ($LASTEXITCODE -ne 0) { throw "Provider binding was not verified." }
+if ($LASTEXITCODE -ne 0) { throw "Provider and account-screen checks did not pass." }
 ```
 
 If adb is not under the SDK's `platform-tools`, pass `--adb "C:\path\to\adb.exe"`. Pass `--build-tools 34.0.0` to select a specific installed version. Do **not** supply an APK from an untrusted source as your identity reference. The tool verifies its APK signature but does not decide whose key you should trust.
@@ -39,7 +41,7 @@ The test app can be removed explicitly from the selected test device: `adb -s em
 
 After **Build upstream Limited Services preview** verifies its APK, its **Android 12 AOSP / ordinary service binding** job downloads that same run's artifact, verifies the APK against its build receipt and starts a fresh API 31 AOSP x86_64 emulator with hardware acceleration. No Google services, store, or provider may be present at baseline. It first requires the probe to fail specifically because the provider is absent. It then installs the exact APK as an ordinary user app, with no elevated Android permissions, and requires a successful connection through the same probe.
 
-Open the run's **android12-binding-evidence** artifact for the build receipt, image fingerprint, expected negative control, install output, and positive Binder result with caller and provider UIDs. A green build without a green Android job is not runtime verification. No user device, proprietary app, Google account or sign-in is used; the result covers this one endpoint only.
+Open the run's **android12-binding-evidence** artifact for the build receipt, image fingerprint, expected negative control, install output, resolved `accountScreen` component, and positive Binder result with caller and provider UIDs. Earlier runs without an `accountScreen` result tested only the Binder, not the Settings regression. A green build without a green Android job is not runtime verification. No user device, proprietary app, Google account or sign-in is used.
 
 ## Protocol references
 
@@ -51,3 +53,5 @@ If upstream changes its service contract, investigate a failure and review these
 ### Actual Android 12 runtime result (2026-12-23)
 
 The exact APK from public GitHub [run 51279176267](https://github.com/diaayousef2-cyber/GmsCore/actions/runs/51279176267) (`61372f2e91e9317a739999bdb583829864637b0ea78ad7fd9e5eef7c71119be4`, version 252432038) passed the ordinary service-binding smoke test on a fresh official AOSP API 31 x86_64 emulator on Windows. Shell UID was 2000 (not root); airplane mode and Wi-Fi off. Google Play packages and both microG provider IDs were absent at baseline. Negative control reported `provider_not_visible`, `FAIL`, code 0. After installing the exact APK the separate permissionless client UID 10105 successfully bound provider UID 10106, `org.microg.gms/.places.GeoDataService`, and the live Binder returned `com.google.android.gms.common.internal.IGmsServiceBroker`; positive verdict `PASS`, code -1. No Google login, proprietary app execution, car or existing AVD changes. This proves ordinary discovery and binding for this endpoint only, not Google Maps or other clients. The hosted emulator rerun remains separate and may have infrastructure limitations.
+
+The combined routing/binding probe also passed on the existing root-capable Android 12L/API 32 emulator (ADB shell UID 2000, no elevated commands). For the corrected `org.microg.gms` version 252432039, APK SHA-256 `b2f3b6c03780628250fb97bdccaf38e630024229d2da9227e9a729953ef507f1`, the Add account row resolved to `org.microg.gms/.auth.login.LoginActivity`. The ordinary client (UID 10065) bound the same provider (UID 10235) and obtained the expected GeoData broker descriptor. Only the test client was installed and removed. Another provider was already present on this emulator; this result deliberately checks the selected package, not its absence or successful account sign-in. Inspection of the earlier uncorrected APK showed the same preference hard-coded to `com.google.android.gms`.

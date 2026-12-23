@@ -1,4 +1,4 @@
-"""Build a source-owned test APK or run its ordinary Android service-binding smoke test."""
+"""Build or run the permissionless Android provider and Settings routing smoke test."""
 # SPDX-License-Identifier: Apache-2.0
 import argparse
 import hashlib
@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 OUT = HERE.parents[1] / "build" / "provider-smoke"
 APP = "io.github.diaayousef2.gmsprobe"
 PROVIDER = "org.microg.gms"
+ACCOUNT_SCREEN = PROVIDER + "/.auth.login.LoginActivity"
 APK = OUT / "provider-smoke.apk"
 
 
@@ -110,9 +111,10 @@ def run(args):
     verdict = call(adb + ["shell", "am", "instrument", "-w", "-r", "-e", "cert", certs[0],
                           "-e", "apk", file_sha(provider), APP + "/.Probe"], capture=True, timeout=45)
     print(verdict)
-    if ("INSTRUMENTATION_RESULT: verdict=PASS" not in verdict.splitlines()
-            or "INSTRUMENTATION_CODE: -1" not in verdict.splitlines()):
-        raise ValueError("Binding was not verified (instrumentation did not report PASS)")
+    if not {"INSTRUMENTATION_RESULT: verdict=PASS", "INSTRUMENTATION_CODE: -1",
+            "INSTRUMENTATION_RESULT: accountScreen=" + ACCOUNT_SCREEN}.issubset(verdict.splitlines()):
+        raise ValueError("Provider binding and Add account routing were not both verified. "
+                         "If the installed probe predates the routing check, build it and pass --install-probe.")
 
 
 def main():

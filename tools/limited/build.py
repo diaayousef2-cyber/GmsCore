@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Build the upstream microG Limited Services development preview; no source patches."""
+"""Build and verify microG Limited Services as an ordinary user-installed application."""
 # SPDX-License-Identifier: Apache-2.0
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -11,12 +12,20 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 
 PACKAGE = "org.microg.gms"
 DEVICE_API = 31  # Android 12
 MODULE = "play-services-core"
 UPSTREAM = "https://github.com/microg/GmsCore.git"
+ROOT = Path(__file__).resolve().parents[2]
+ACCOUNT_XML = Path(MODULE) / "src/main/res/xml/preferences_accounts.xml"
+LOGIN = "org.microg.gms.auth.login.LoginActivity"
+# Reviewed upstream and fork XML, respectively. Normalize checkout CRLF to Git's LF.
+ACCOUNT_ORIGINAL = "2ae9ef4106f697200515cfbbb56603f57306f3f5400556acad8884428678f12a"
+ACCOUNT_FIXED = "981cb461610ef4d858b8daca8c8d72ed8696f71e4f7e892d8fd6c0b9bdaab2e5"
+ACCOUNT_CHANGE = "98d936832a7058a37f885d11964c59249e29c367"
 
 
 class Error(Exception):
@@ -170,41 +179,57 @@ def revision(ref):
     raise Error("Choose master, an upstream vX.Y.Z.N tag, or a full 40-character commit SHA.")
 
 
-def upstream_build(args):
-    spec = revision(args.ref)
-    work = Path(__file__).resolve().parents[2] / "build"
-    work.mkdir(exist_ok=True)
-    source = work / "limited-upstream"
+def upstream_source(source, ref):
+    spec = revision(ref)
+    if source.resolve() != source:
+        raise Error(f"Refusing redirected upstream checkout cache: {source}")
+    source.parent.mkdir(parents=True, exist_ok=True)
     if not source.exists():
-        cmd(["git", "clone", UPSTREAM, str(source)], capture=False)
+        cmd(["git", "clone", "-c", "core.longpaths=true", UPSTREAM, str(source)], capture=False)
     initial = git_state(source)
     if cmd(["git", "remote", "get-url", "origin"], cwd=source) != UPSTREAM:
         raise Error(f"Not the expected upstream clone: {source}. It was not changed.")
-    cmd(["git", "fetch", "--tags", "origin", "refs/heads/master:refs/remotes/origin/master"], cwd=source)
+    refs = ["refs/heads/master:refs/remotes/origin/master"]
+    if spec.startswith("refs/tags/"):
+        # Require the requested tag on origin today, not a stale/local-only tag.
+        refs.append(f"{spec}:{spec}")
+    cmd(["git", "fetch", "--tags", "origin", *refs], cwd=source)
     commit = cmd(["git", "rev-parse", "--verify", spec + "^{commit}"], cwd=source)
     for sha in (initial, commit):
         cmd(["git", "merge-base", "--is-ancestor", sha, "refs/remotes/origin/master"], cwd=source)
     # Never reset, force checkout, or operate on the user's main worktree.
     cmd(["git", "switch", "--no-overwrite-ignore", "--detach", commit], cwd=source)
-    args.source = source
+    return source
+
+
+def upstream_build(args):
+    work = ROOT / "build"
+    args.source = upstream_source(work / "limited-upstream", args.ref)
     args.output = args.output or work / "limited-preview"
     build(args)
 
 
-def build(args):
-    source = args.source.resolve()
-    commit = git_state(source)
-    tag = cmd(["git", "describe", "--tags", "--abbrev=0", "--match=v[0-9]*"], cwd=source)
+def android_sdk(source, configured):
     api, version = sdk_versions(source)
-    sdk = args.sdk or os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    sdk = configured or os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk:
         raise Error("Set ANDROID_HOME or pass --sdk.")
     sdk = Path(sdk).resolve()
     tools = sdk / "build-tools" / version
     if not (sdk / "platforms" / f"android-{api}" / "android.jar").is_file() or not (tools / "lib/apksigner.jar").is_file():
         raise Error(f'Missing Android SDK packages. Install "platforms;android-{api}" and "build-tools;{version}" under {sdk}.')
+    return sdk, tools
+
+
+def build(args, account_overlay=None, show_result=True):
+    source = args.source.resolve()
+    commit = git_state(source)
+    tag = cmd(["git", "describe", "--tags", "--abbrev=0", "--match=v[0-9]*"], cwd=source)
+    sdk, tools = android_sdk(source, args.sdk)
+    version = tools.name
     env = dict(os.environ, ANDROID_HOME=str(sdk), ANDROID_SDK_ROOT=str(sdk),
                GRADLE_MICROG_VERSION_WITHOUT_GIT="0")
+    env.pop("MICROG_LIMITED_ACCOUNT_RES", None)
     task = choose_task(gradle(source, [f":{MODULE}:tasks", "--all"], env, True))
     print(f"Building {commit} with :{MODULE}:{task}", flush=True)
     output = (args.output or source / "build/limited-preview").resolve()
@@ -214,6 +239,11 @@ def build(args):
     with tempfile.TemporaryDirectory(prefix="mg-app-") as work, tempfile.TemporaryDirectory(dir=output) as temp:
         build_dir = Path(work) / "core"
         env["MICROG_LIMITED_BUILD_DIR"] = str(build_dir)
+        if account_overlay is not None:
+            res = Path(work) / "account-res"
+            (res / "xml").mkdir(parents=True)
+            (res / "xml/preferences_accounts.xml").write_bytes(account_overlay)
+            env["MICROG_LIMITED_ACCOUNT_RES"] = str(res)
         init = Path(__file__).resolve().with_name("app-output.init.gradle")
         gradle(source, ["--init-script", str(init), f":{MODULE}:{task}"], env, False)
         apk, gradle_version = built_apk(build_dir, task)
@@ -231,7 +261,269 @@ def build(args):
         info.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         os.replace(staged, output / staged.name)
         os.replace(info, output / info.name)
-    print(f"Verified {output / staged.name}\n{json.dumps(receipt, indent=2)}")
+    if show_result:
+        print(f"Verified {output / staged.name}\n{json.dumps(receipt, indent=2)}")
+    return receipt
+
+
+def account_inputs(source):
+    """Recognize the reviewed account route, not arbitrary similar-looking XML."""
+    module = source / MODULE
+    if list(module.glob("src/*/res/xml*/preferences_accounts.xml")) != [source / ACCOUNT_XML]:
+        raise Error("Account settings resource was moved, removed or overridden. Review upstream first.")
+    manifest = ET.parse(module / "src/main/AndroidManifest.xml")
+    attr = "{http://schemas.android.com/apk/res/android}name"
+    gradle_text = (module / "build.gradle").read_text(encoding="utf-8")
+    user = re.findall(r'(?m)^\s*"user"\s*\{([^{}]*)\}', gradle_text)
+    if (sum(a.get(attr) == LOGIN for a in manifest.findall("./application/activity")) != 1
+            or len(user) != 1 or user[0].count(f'applicationId = "{PACKAGE}"') != 1
+            or user[0].count(f'resValue "string", "package_id", "{PACKAGE}"') != 1):
+        raise Error("Upstream LoginActivity or the user flavor package resource changed. Review upstream first.")
+    xml = (source / ACCOUNT_XML).read_bytes().replace(b"\r\n", b"\n")
+    digest = hashlib.sha256(xml).hexdigest()
+    if digest == ACCOUNT_FIXED:
+        overlay = None
+    elif digest == ACCOUNT_ORIGINAL:
+        old = b'android:targetPackage="com.google.android.gms"'
+        overlay = xml.replace(old, b'android:targetPackage="@string/package_id"')
+        if xml.count(old) != 1 or hashlib.sha256(overlay).hexdigest() != ACCOUNT_FIXED:
+            raise Error("Cannot apply the exact reviewed account-screen change.")
+    else:
+        raise Error(f"Unreviewed account-screen XML ({digest}); no overlay or APK was published.")
+    return overlay, {"path": ACCOUNT_XML.as_posix(), "upstreamXmlSha256": digest,
+                     "effectiveXmlSha256": ACCOUNT_FIXED, "reviewedFixCommit": ACCOUNT_CHANGE,
+                     "mode": "user-resource-overlay" if overlay is not None else "already-upstream"}
+
+
+def no_local_overrides(source):
+    # Git's "clean" status ignores these upstream-supported customization hooks.
+    # Only inspect their existence; never read local keys or credentials.
+    if (source / "local.properties").exists() or any(
+            (source / path).with_name("user.gradle").exists()
+            for path in cmd(["git", "ls-files", "--", "*build.gradle", "*build.gradle.kts"], cwd=source).splitlines()):
+        raise Error("The dedicated upstream cache contains local Gradle overrides. Move them aside; "
+                    "the updater will not build unrecorded source or signing changes.")
+
+
+def verify_account_route(xml_tree, resource_table):
+    # Check the compiled output, not just the source: a higher-priority Android
+    # resource or an upstream variant-layout change must not quietly defeat the fix.
+    resources = []
+    for entry in re.split(r"(?m)^[ \t]*resource ", resource_table)[1:]:
+        first, _, rest = entry.partition("\n")
+        match = re.fullmatch(r"(0x[0-9a-fA-F]{8}) string/package_id", first.strip())
+        if match:
+            values = [line.strip() for line in rest.splitlines() if line.lstrip().startswith("(")]
+            resources.append((match[1].lower(), values))
+    if len(resources) != 1 or resources[0][1] != [f'() "{PACKAGE}"']:
+        raise Error("Compiled APK does not have one unambiguous user-flavor package_id.")
+    attr = "http://schemas.android.com/apk/res/android:"
+    intents = [block for block in re.split(r"(?m)^[ \t]*E: ", xml_tree)[1:]
+               if block.startswith("intent ") and re.search(
+                   re.escape(attr + "targetClass") + r'\(0x[0-9a-f]+\)="' + re.escape(LOGIN) + '"', block)]
+    target = (re.findall(re.escape(attr + "targetPackage") + r"\(0x[0-9a-f]+\)=(@0x[0-9a-f]+)\s*$",
+                         intents[0], re.MULTILINE) if len(intents) == 1 else [])
+    if target != ["@" + resources[0][0]]:
+        raise Error("Compiled account settings do not route Add account to this APK's own LoginActivity.")
+
+
+def check_packaged_account(apk, tools):
+    aapt = str(tools / ("aapt2.exe" if os.name == "nt" else "aapt2"))
+    verify_account_route(cmd([aapt, "dump", "xmltree", "--file", "res/xml/preferences_accounts.xml", str(apk)]),
+                         cmd([aapt, "dump", "resources", str(apk)]))
+
+
+@contextmanager
+def channel_lock(state):
+    # Kernel lock; exiting or killing the process unlocks it. Never unlink this
+    # inode, since another process could otherwise acquire a different lock.
+    state.mkdir(parents=True, exist_ok=True)
+    with (state / "update.lock").open("a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise Error(f"Cannot lock the local channel ({exc}); another update may be running.") from exc
+        yield
+
+
+def is_jdk17(home):
+    suffix = ".exe" if os.name == "nt" else ""
+    java, javac = (home / "bin" / (name + suffix) for name in ("java", "javac"))
+    if not java.is_file() or not javac.is_file():
+        return False
+    try:
+        version = subprocess.run([str(java), "-version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True, encoding="utf-8", errors="replace", timeout=15, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return version.returncode == 0 and re.search(
+        r'(?m)^(?:openjdk|java) version "17(?:[.+-][^"]*)?"', version.stdout) is not None
+
+
+@contextmanager
+def update_java(override):
+    old = os.environ.get("JAVA_HOME")
+    if override:
+        home = Path(override).resolve()
+        if not is_jdk17(home):
+            raise Error(f"--jdk is not a working JDK 17: {home}")
+    elif old and is_jdk17(Path(old)):
+        home = Path(old)
+    else:
+        supplied = ROOT.parent / "Dependencies/jdk17"
+        candidates = [supplied, *sorted(supplied.glob("jdk-17.*"))]
+        matches = [p for p in candidates if is_jdk17(p)]
+        path_javac = shutil.which("javac") if not matches else None
+        if path_javac:
+            candidate = Path(path_javac).resolve().parent.parent
+            if is_jdk17(candidate):
+                matches = [candidate]
+        if len(matches) != 1:
+            raise Error("Set JAVA_HOME to JDK 17 or pass --jdk <JDK 17 home>; no unique JDK 17 was found.")
+        home = matches[0]
+    # Process-local only: the official Gradle wrapper and apksigner both read JAVA_HOME.
+    os.environ["JAVA_HOME"] = str(home)
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("JAVA_HOME", None)
+        else:
+            os.environ["JAVA_HOME"] = old
+
+
+def digest_name(digest):
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise Error("Invalid APK digest in local update receipt.")
+    return f"{PACKAGE}-{digest}.apk"
+
+
+def cleanup_previous(output, receipt):
+    obsolete = receipt.get("supersedesApkSha256")
+    if obsolete is not None and obsolete != receipt["apkSha256"]:
+        path = output / digest_name(obsolete)
+        if path.exists() and not path.is_symlink() and sha256(path) == obsolete:
+            path.unlink()
+
+
+def json_replace(path, data):
+    contents = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+    if path.is_file() and path.read_bytes() == contents:
+        return
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".receipt-")
+    pending = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(contents)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(pending, path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def read_prior(output, state, tools, pin):
+    current = state / "current.json"  # authoritative across clean and reclone
+    if not current.exists():
+        if (output / "build-info.json").exists() or any(output.glob(f"{PACKAGE}-*.apk")):
+            raise Error("Local APKs exist without their durable signer/version receipt. Restore current.json "
+                        "from backup or move those APKs aside and start with your known --expected-cert-sha256.")
+        return None
+    prior = json.loads(current.read_text(encoding="utf-8"))
+    if (not isinstance(prior, dict) or prior.get("channel") != "limited-local-v1"
+            or prior.get("upstream") != UPSTREAM or not re.fullmatch("[0-9a-f]{40}", str(prior.get("sourceCommit")))
+            or not re.fullmatch("[0-9a-f]{64}", str(prior.get("signerSha256")))
+            or prior.get("artifact") != digest_name(prior.get("apkSha256"))):
+        raise Error("Malformed durable local update receipt. Restore the receipt; the channel was not reset.")
+    apk = output / prior["artifact"]
+    if not apk.is_file() or apk.is_symlink():
+        raise Error(f"Prior verified APK missing: {apk}. Restore that exact APK from backup; "
+                    "the existing signer pin and version were not reset.")
+    checked = verify(apk, tools, pin or prior["signerSha256"])
+    if any(prior.get(k) != v for k, v in checked.items()):
+        raise Error("Prior APK does not match the durable receipt. No update was built or installed.")
+    return prior
+
+
+def validate_advance(previous, candidate):
+    if previous is not None:
+        if candidate["signerSha256"] != previous["signerSha256"]:
+            raise Error("New local build uses a different signing certificate. No update was published.")
+        if candidate["versionCode"] < previous["versionCode"]:
+            raise Error("New local build has a lower Android versionCode. No update was published.")
+
+
+def publish_local(candidate, receipt, output, state, previous):
+    name = digest_name(receipt["apkSha256"])
+    artifact = output / name
+    already_present = artifact.exists()
+    if already_present:
+        if artifact.is_symlink() or sha256(artifact) != receipt["apkSha256"]:
+            raise Error(f"Unexpected existing file at {artifact}; no files were replaced.")
+    else:
+        # Candidate was built on the same filesystem; do not overwrite the old
+        # artifact. A crash until the pointer commit still leaves the old APK valid.
+        os.replace(candidate, artifact)
+    receipt["artifact"] = name
+    if previous is not None:
+        receipt["supersedesApkSha256"] = previous["apkSha256"]
+    try:
+        json_replace(state / "current.json", receipt)
+    except OSError:
+        if not already_present:
+            artifact.unlink(missing_ok=True)
+        raise
+    json_replace(output / "build-info.json", receipt)  # convenience copy only
+    cleanup_previous(output, receipt)
+    return artifact
+
+
+def update_local(args):
+    cache = ROOT / "build"
+    output = cache / "limited-local"
+    if output.resolve() != output:
+        raise Error(f"Refusing redirected local output directory: {output}")
+    output.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+    else:
+        base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    state = base / "microG/LimitedServices/local-updates"
+    with update_java(args.jdk), channel_lock(state):
+        source = upstream_source(cache / "limited-local-source", args.ref)
+        commit = git_state(source)
+        no_local_overrides(source)
+        sdk_root = args.sdk or (cache / "local-sdk" if (cache / "local-sdk").is_dir() else None)
+        sdk, tools = android_sdk(source, sdk_root)
+        prior = read_prior(output, state, tools, args.expected_cert_sha256)
+        overlay, account = account_inputs(source)
+        if prior:
+            cleanup_previous(output, prior)  # complete cleanup after a previously interrupted mirror write
+            if subprocess.run(["git", "merge-base", "--is-ancestor", prior["sourceCommit"], commit],
+                              cwd=source, check=False).returncode != 0:
+                raise Error("Requested upstream commit predates or diverges from the previous delivery.")
+            if prior["sourceCommit"] == commit and prior.get("accountSettings") == account:
+                json_replace(output / "build-info.json", prior)
+                print(f"Already current; verified prior APK and signer: {output / prior['artifact']}")
+                return
+        with tempfile.TemporaryDirectory(prefix=".candidate-", dir=output) as dest:
+            pin = prior["signerSha256"] if prior else args.expected_cert_sha256
+            opts = argparse.Namespace(source=source, sdk=sdk, output=Path(dest), expected_cert_sha256=pin)
+            receipt = build(opts, account_overlay=overlay, show_result=False)
+            if receipt["sourceCommit"] != commit:
+                raise Error("Upstream checkout moved during the local update; no APK was published.")
+            apk = Path(dest) / receipt["artifact"]
+            check_packaged_account(apk, tools)
+            validate_advance(prior, receipt)
+            receipt.update(channel="limited-local-v1", upstream=UPSTREAM, accountSettings=account)
+            artifact = publish_local(apk, receipt, output, state, prior)
+            print(f"Verified local update: {artifact}\nSigner: {receipt['signerSha256']}\nReceipt: {state / 'current.json'}")
 
 
 def main():
@@ -247,6 +539,11 @@ def main():
         p.add_argument("--sdk", type=Path)
         p.add_argument("--output", type=Path, help="dedicated artifact directory (default: build/limited-preview)")
         p.add_argument("--expected-cert-sha256", help="optional known signer digest (64 hex digits)")
+    p = subs.add_parser("update-local", help="build a verified update from official upstream, retaining the local signer")
+    p.add_argument("--ref", default="master", help="master, upstream release tag, or full upstream commit")
+    p.add_argument("--jdk", type=Path, help="JDK 17 home for this command only")
+    p.add_argument("--sdk", type=Path, help="Android SDK (default: build/local-sdk when present, else ANDROID_HOME)")
+    p.add_argument("--expected-cert-sha256", help="optional out-of-band pin; cannot replace an existing signer")
     p = subs.add_parser("sdk-packages", help="print the exact SDK packages required by the source checkout")
     p.add_argument("--source", type=Path, default=Path.cwd())
     p = subs.add_parser("verify", help="check an existing Limited Services APK, without source attribution")
@@ -258,6 +555,8 @@ def main():
         build(args)
     elif args.action == "build-upstream":
         upstream_build(args)
+    elif args.action == "update-local":
+        update_local(args)
     elif args.action == "sdk-packages":
         api, version = sdk_versions(args.source)
         print(f"platforms;android-{api}\nbuild-tools;{version}")
@@ -268,5 +567,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (Error, OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+    except (Error, OSError, ValueError, KeyError, ET.ParseError, subprocess.CalledProcessError) as exc:
         sys.exit(f"Limited Services: {exc}")

@@ -1,8 +1,28 @@
 # Build upstream microG Limited Services
 
-This helper builds the **existing upstream user flavor**, `org.microg.gms`. It does not edit upstream source, change any client package name, patch APKs, or relax signing or permission checks. It is **not** a replacement for `app.revanced.android.gms`: clients already configured for ReVanced do not automatically discover this different package. Upstream calls Limited Services a development preview for cooperating clients using microG libraries, not a universal provider for Google apps. Some client libraries still don't discover this flavor. [Upstream releases](https://github.com/microg/GmsCore/releases) · [Client-library limitation](https://github.com/microg/GmsCore/issues/3367#issuecomment-4226713267).
+This helper builds microG's existing **Limited Services** user flavor, `org.microg.gms`. The provider is a normal app: it needs neither root nor ReVanced. This does **not** make it a universal Play Services replacement. Clients must support this package; a client configured for `app.revanced.android.gms` does not automatically discover it. No client APK, system package, permission, or signature check is changed. [Upstream releases](https://github.com/microg/GmsCore/releases) · [Client-library limitation](https://github.com/microg/GmsCore/issues/3367#issuecomment-4226713267).
 
-## Windows (PowerShell)
+## Maintain the local, rootless build on Windows
+
+From this fork, with Git, Python 3.9+, JDK 17 and the Android SDK available:
+
+```powershell
+python -B tools/limited/build.py update-local
+```
+
+The command fetches the latest **official microG master**, not this fork's moving branch. It uses the prepared SDK at `build\local-sdk` when present; use `--sdk "D:\Android SDK"` to override. Without that directory it uses `ANDROID_HOME` or `ANDROID_SDK_ROOT`. To choose a release or full official commit, add e.g. `--ref v0.3.19.252432`. No device, sign-in, ADB, ReVanced installation, or uninstall is part of the updater.
+
+The updater checks Java's actual major version. If `JAVA_HOME` isn't JDK 17, it looks for exactly one supplied JDK under the neighboring `Dependencies\jdk17` folder, then tries the JDK on PATH. Use `--jdk "D:\path\to\jdk-17"` to select one explicitly. The selection affects only the running command and its children, never Windows settings or other apps.
+
+**What it changes:** If upstream account settings still point Add account at the system package, the build overlays only the reviewed `preferences_accounts.xml` for the user flavor. That explicit intent instead uses the flavor's own `@string/package_id`. If upstream already contains the reviewed fix, nothing is overlaid. Any unexpected account resource, conflicting variant, login activity, or package configuration stops the update for review. The checkout is never patched. AAPT2 independently verifies the compiled XML target and the compiled package string; ordinary APK signature, package, SDK and build-metadata checks still run.
+
+**Result:** `build\limited-local\org.microg.gms-<APK SHA-256>.apk` with `build-info.json` in that directory. The receipt records the exact official commit and tag, input/effective XML SHA-256, reviewed fix commit, whether the overlay was needed, and the APK version, digest and signer. An unchanged upstream skips compilation only **after verifying** the saved APK. A new commit must descend from the last one and cannot reduce Android's version code; equal codes are valid for a same-signer Android update. No version codes or signing policies are modified.
+
+**Signing and recovery:** Gradle uses its normal persistent local debug key. The first verified local APK establishes the channel's signer. To pin a separately known certificate on first use, add `--expected-cert-sha256 <64-hex-digits>`. The updater never exports a key or uses a hosted runner's signing key. On Windows, `%LOCALAPPDATA%\microG\LimitedServices\local-updates\current.json` holds the authoritative receipt outside Gradle's cleanable build tree. Keep the local signing key, receipt and current APK in your normal backups. Subsequent runs verify the prior APK against that receipt before publishing anything. A new APK is staged before switching the receipt, then only its superseded verified predecessor is removed. A failed build never replaces the prior APK. If an interrupted first publication leaves an orphan or a clean removes the published APK, follow the exact restoration path printed by the tool; do not delete the signer receipt to bypass a mismatch.
+
+The existing GitHub-built APK under `build\limited-account-ui` is a **different signer/channel** and is never overwritten. A local artifact is not an in-place update for a different-signer installation. Do not uninstall an existing signed-in app to try the local build; leave that installation intact and test separately.
+
+## Raw, unmodified upstream comparison build
 
 Use Git, Python 3.9 or newer, JDK 17, and the Android SDK. Run the following from the root of this fork. Set `JAVA_HOME` to the actual JDK installation and `ANDROID_HOME` to the Android SDK root. The build script changes neither system settings nor SDK licenses.
 
@@ -29,7 +49,7 @@ The script discovers the Mapbox/user/debug Gradle task, builds into a fresh app-
 
 ## GitHub or verification only
 
-Pushing to the fork's `reviewer/limited-preview` branch runs **Build upstream Limited Services preview** against the then-current official upstream master. It records the resolved commit, not just the moving branch name. Manual **Run workflow** also accepts a release tag or a full commit from upstream master history once the workflow is available on the default branch. It uses read-only repository permissions. The downloadable artifact contains the APK and receipt. No scheduled sync, releases, or changes to upstream.
+On `reviewer/limited-account-ui`, the GitHub workflow builds the **exact fork commit** and uploads its preview APK and receipt. A separate Android 12 job tests that artifact using the ordinary-client probe. These hosted runs do not publish to the locally pinned channel. Use `update-local` for a local build against the newest official upstream commit.
 
 ```powershell
 python -B -m unittest discover -s tools/limited -v
@@ -38,14 +58,8 @@ python tools/limited/build.py verify "D:\downloads\org.microg.gms-user.apk" --bu
 
 `verify` checks the supplied APK only; it does not claim it was built from a particular source commit. Compare its digest to the relevant release or build receipt. For an optional on-device test of ordinary service discovery and binding from a separate app, see the [provider smoke test](../provider-smoke/README.md). Neither test establishes that proprietary clients work.
 
-## Validation on Windows (2026-12-23)
+## Reference artifacts (2026-12-23)
 
-- Source baseline: upstream master `998388eba3cc2e09deae4a5387c962e3fc6770e4`, release `v0.3.19.252432`.
-- Eight helper unit tests passed. Actual Gradle task enumeration selected `:play-services-core:assembleMapboxUserDebug`; isolated output directory was verified with the actual Gradle init hook.
-- Verified upstream's existing `org.microg.gms-252432038-user.apk` using Android SDK apksigner and aapt2; API 19 minimum, target 29, version code 252432038. SHA-256 `bfe4eac26cd3c470bfe798a262a1011d8a7124c4da9574abda04be55db246d2d` matches the official release digest.
-- On Windows, `build-upstream` cloned and resolved the exact upstream tag but stopped before compilation because Build-Tools 35.0.0 was not installed and its SDK license was not accepted. No newly compiled provider APK or runtime compatibility is claimed.
-- The optional separate provider-binding smoke-test APK compiled and passed signature checks on Windows. Its wrong-provider fixture was rejected before ADB access. No Android 12 emulator was attached, so ordinary service binding remains unverified. No physical device was changed.
-
-The first GitHub run (51276777658) successfully compiled the APK; its subsequent validator failed because newer AAPT2 emits `minSdkVersion` rather than `sdkVersion`. Both real AAPT2 forms are now recognized, with conflicting, duplicate and incompatible bounds still rejected. All ten helper unit tests pass on Windows. The new dependent Android 12 AOSP job uses the same run's verified APK and the permissionless probe; runtime test results are pending.
-
-GitHub run 51279176267 completed the provider build. The exact APK was saved locally after validating the archive digest, embedded receipt, APK SHA-256 (`61372f2e91e9317a739999bdb583829864637b0ea78ad7fd9e5eef7c71119be4`), signature and package/SDK metadata. The Android test runner stopped before device installation because `sdkmanager` was not on PATH. The workflow now locates the SDK explicitly under the documented runner locations and preserves a setup-failure receipt. A fresh ordinary service-binding test is still required; no Google app compatibility is established.
+- Official upstream baseline: `998388eba3cc2e09deae4a5387c962e3fc6770e4`, tag `v0.3.19.252432`. The unmodified upstream release APK is version `252432038`, min SDK 19, target SDK 29, SHA-256 `bfe4eac26cd3c470bfe798a262a1011d8a7124c4da9574abda04be55db246d2d`.
+- Account-UI fork build at `98d936832a7058a37f885d11964c59249e29c367`: version `252432039`, SHA-256 `b2f3b6c03780628250fb97bdccaf38e630024229d2da9227e9a729953ef507f1`. AAPT2 confirms that Add account references `org.microg.gms`, rather than the original system package. This APK and its hosted signing certificate are **not** the first release of the local update channel.
+- [Runtime smoke-test scope and results](../provider-smoke/README.md) distinguish ordinary service binding and account-screen routing from end-to-end account sign-in or support for a specific third-party app.

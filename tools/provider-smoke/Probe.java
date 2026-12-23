@@ -7,15 +7,19 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
+import android.content.res.Resources;
+import android.content.res.XmlResourceParser;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
+import org.xmlpull.v1.XmlPullParser;
 import java.io.FileInputStream;
 import java.security.MessageDigest;
 import java.util.List;
@@ -24,12 +28,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-/** An unprivileged client instrumenting itself, not the provider. It only binds and identifies the broker. */
+/** A permissionless client inspecting public package resources and the broker. No account access. */
 public final class Probe extends Instrumentation {
     private static final String PROVIDER = "org.microg.gms";
     private static final String ACTION = "com.google.android.gms.location.places.GeoDataApi";
     private static final String SERVICE = "org.microg.gms.places.GeoDataService";
     private static final String BROKER = "com.google.android.gms.common.internal.IGmsServiceBroker";
+    private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
+    private static final String LOGIN = "org.microg.gms.auth.login.LoginActivity";
     private Bundle pins;
 
     @Override public void onCreate(Bundle arguments) {
@@ -67,6 +73,41 @@ public final class Probe extends Instrumentation {
         return pi;
     }
 
+    /** Parse the same installed XML intent used by the Add account row, not a substitute test intent. */
+    private static ComponentName accountScreen(PackageManager pm, ApplicationInfo provider) throws Exception {
+        Resources res = pm.getResourcesForApplication(provider);
+        int xml = res.getIdentifier("preferences_accounts", "xml", provider.packageName);
+        int title = res.getIdentifier("pref_add_account_summary", "string", provider.packageName);
+        require(xml != 0 && title != 0, "Accounts settings resources missing");
+        Intent rowIntent = null;
+        int rows = 0, rowDepth = -1;
+        try (XmlResourceParser parser = res.getXml(xml)) {
+            int event;
+            while ((event = parser.next()) != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.END_TAG && parser.getDepth() == rowDepth) rowDepth = -1;
+                if (event != XmlPullParser.START_TAG) continue;
+                if ("Preference".equals(parser.getName()) &&
+                        parser.getAttributeResourceValue(ANDROID_NS, "title", 0) == title) {
+                    rows++;
+                    rowDepth = parser.getDepth();
+                } else if (rowDepth >= 0 && parser.getDepth() == rowDepth + 1 && "intent".equals(parser.getName())) {
+                    require(rowIntent == null, "Ambiguous Add account intent");
+                    rowIntent = Intent.parseIntent(res, parser, parser);
+                }
+            }
+        }
+        require(rows == 1 && rowIntent != null, "Expected exactly one Add account row with an intent");
+        ComponentName target = rowIntent.getComponent();
+        require(new ComponentName(provider.packageName, LOGIN).equals(target),
+                "Add account points outside this provider or to an unexpected activity: " + target);
+        ResolveInfo resolution = pm.resolveActivity(rowIntent, PackageManager.MATCH_DEFAULT_ONLY);
+        ActivityInfo ai = resolution == null ? null : resolution.activityInfo;
+        require(ai != null && provider.packageName.equals(ai.packageName) && LOGIN.equals(ai.name) && ai.enabled &&
+                ai.applicationInfo.enabled && ai.applicationInfo.uid == provider.uid,
+                "The Add account activity is missing, disabled, or owned by another app");
+        return target;
+    }
+
     private void check(Bundle result) throws Exception {
         Context ctx = getTargetContext();
         PackageManager pm = ctx.getPackageManager();
@@ -86,6 +127,7 @@ public final class Probe extends Instrumentation {
             while ((n = input.read(buffer)) != -1) digest.update(buffer, 0, n);
         }
         require(MessageDigest.isEqual(pin("apk"), digest.digest()), "Installed APK differs from supplied APK");
+        result.putString("accountScreen", accountScreen(pm, pi.applicationInfo).flattenToShortString());
         Intent search = new Intent(ACTION).setPackage(PROVIDER);
         List<ResolveInfo> endpoints = pm.queryIntentServices(search, 0);
         require(endpoints.size() == 1, "Expected one visible GeoData service, found " + endpoints.size());

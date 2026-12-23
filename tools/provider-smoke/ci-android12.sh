@@ -79,4 +79,4 @@ done
 # No -g, system install, override, package replacement, or security settings changes.
 device install --no-streaming "$provider" | tee "$results/install.txt"
 run_probe 2>&1 | tee "$results/bound.txt"
-echo 'PASS: absent-provider control and normal-user broker binding on API 31.' | tee "$results/result.txt"
+echo 'PASS: absent-provider control, installed Add account preference routing, and normal-user broker binding on API 31.' | tee "$results/result.txt"

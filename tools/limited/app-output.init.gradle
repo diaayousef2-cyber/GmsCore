@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-// Only the output destination changes. Variant selection, manifests, source and signing stay upstream's.
+// Variant selection, manifests, application ID, version and signing stay upstream's.
 gradle.beforeProject { project ->
     if (project.path == ':play-services-core') {
         project.layout.buildDirectory.set(new File(System.getenv('MICROG_LIMITED_BUILD_DIR')))
+        def accountRes = System.getenv('MICROG_LIMITED_ACCOUNT_RES')
+        if (accountRes != null) {
+            project.pluginManager.withPlugin('com.android.application') {
+                project.androidComponents.finalizeDsl { dsl ->
+                    dsl.sourceSets.getByName('user').res.srcDir(new File(accountRes))
+                }
+            }
+        }
     }
 }
