@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="account_visibility_title">Account visibility by app</string>
+    <string name="account_visibility_summary">Choose which apps can see this account’s email address.</string>
+    <string name="account_visibility_loading">Checking apps…</string>
+    <string name="account_visibility_empty">No eligible apps found.</string>
+    <string name="account_visibility_error">Could not check this account or app. Close this dialog and try again.</string>
+    <string name="account_visibility_change_failed">Android did not confirm this visibility change. Reopen the setting to check.</string>
+    <string name="account_visibility_confirmation">%1$s\n%2$s\n\n%3$s\n\n%4$s</string>
+    <string name="account_visibility_question_show">Show this email address to this app? This does not sign the app in.</string>
+    <string name="account_visibility_question_hide">Hide this email address from this app in Android’s account list? This does not sign out existing sessions or remove information the app already has.</string>
+    <string name="account_visibility_fixed_visible">Android always makes this account visible to this app. This preference cannot change that.</string>
+    <string name="account_visibility_fixed_hidden">Account visibility for this app is restricted. This preference cannot change that.</string>
+    <string name="account_visibility_show">Show account</string>
+    <string name="account_visibility_hide">Hide account</string>
+    <string name="account_visibility_shown">Account is visible to this app.</string>
+    <string name="account_visibility_hidden">Account is hidden from this app.</string>
+</resources>

@@ -26,6 +26,7 @@ dependencies {
     implementation "com.android.volley:volley:$volleyVersion"
 
     compileOnly project(':play-services-maps')
+    testImplementation 'junit:junit:4.13.2'
 }
 
 android {

@@ -11,6 +11,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
@@ -67,6 +68,16 @@ class AccountDetailsFragment : PreferenceFragmentCompat() {
         timeline = requireNotNull(findPreference(PREF_ACCOUNT_TIMELINE))
         timelineUpload = requireNotNull(findPreference(PREF_ACCOUNT_TIMELINE_UPLOAD))
         deviceNotice = requireNotNull(findPreference(PREF_ACCOUNT_TIMELINE_DEVICE_NOTICE))
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            findPreference<Preference>("pref_account_app_visibility")?.apply {
+                isVisible = true
+                setOnPreferenceClickListener {
+                    AccountVisibilityDialog.showForAccount(childFragmentManager, account.name)
+                    true
+                }
+            }
+        }
 
         findPreference<Preference>(PREF_ACCOUNT_DETAILS_HEADER)?.apply {
             title = account.name

@@ -47,6 +47,14 @@
 
         <Preference
             app:iconSpaceReserved="false"
+            app:isPreferenceVisible="false"
+            app:key="pref_account_app_visibility"
+            app:persistent="false"
+            app:summary="@string/account_visibility_summary"
+            app:title="@string/account_visibility_title" />
+
+        <Preference
+            app:iconSpaceReserved="false"
             app:key="pref_account_system_sync"
             app:title="@string/pref_account_system_sync_title" />
 

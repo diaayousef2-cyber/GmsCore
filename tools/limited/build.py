@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+import feature_profile
 
 
 PACKAGE = "org.microg.gms"
@@ -66,7 +67,12 @@ def choose_task(task_output):
 def gradle(source, args, env, capture):
     # Fixed batch file and fixed task names, never a user-provided shell expression.
     wrapper = ".\\gradlew.bat" if os.name == "nt" else "./gradlew"
-    return cmd([wrapper, "--console=plain", *args], cwd=source, env=env, capture=capture)
+    # KGP normally puts compiler session markers at .kotlin/sessions in the tracked root.
+    # Redirect its documented project store, rather than exempting arbitrary .kotlin files
+    # from the pre-/post-build provenance check. Apply this to discovery as well as assembly.
+    kotlin_state = (Path(source).resolve() / "build" / "kotlin-project-state").as_posix()
+    return cmd([wrapper, "--console=plain", f"-Pkotlin.project.persistent.dir={kotlin_state}", *args],
+               cwd=source, env=env, capture=capture)
 
 
 def built_apk(build_dir, task):
@@ -222,9 +228,11 @@ def android_sdk(source, configured):
     return sdk, tools
 
 
-def build(args, account_overlay=None, show_result=True):
+def build(args, account_overlay=None, show_result=True, reviewed=None):
     source = args.source.resolve()
-    commit = git_state(source)
+    def checked_state():
+        return git_state(source) if reviewed is None else feature_profile.state(source, *reviewed)
+    commit = checked_state()
     tag = cmd(["git", "describe", "--tags", "--abbrev=0", "--match=v[0-9]*"], cwd=source)
     sdk, tools = android_sdk(source, args.sdk)
     version = tools.name
@@ -254,7 +262,7 @@ def build(args, account_overlay=None, show_result=True):
         receipt = verify(staged, tools, args.expected_cert_sha256)
         if (str(receipt["versionCode"]), receipt["versionName"]) != gradle_version:
             raise Error("Compiled APK version differs from Gradle output metadata.")
-        if git_state(source) != commit:
+        if checked_state() != commit:
             raise Error("The source checkout changed while building.")
         receipt.update({"sourceCommit": commit, "baseTag": tag, "gradleTask": f":{MODULE}:{task}",
                         "buildTools": version, "buildType": "debug", "artifact": staged.name})
@@ -563,25 +571,28 @@ def update_local(args):
         print(f"JDK: {os.environ.get('JAVA_HOME', 'PATH')}\nAndroid SDK: {sdk}", flush=True)
         prior = read_prior(output, state, tools, args.expected_cert_sha256)
         overlay, account = account_inputs(source)
+        bodies, profile = feature_profile.inputs(source, ROOT)
         if prior:
             cleanup_previous(output, prior)  # complete cleanup after a previously interrupted mirror write
             if subprocess.run(["git", "merge-base", "--is-ancestor", prior["sourceCommit"], commit],
                               cwd=source, check=False).returncode != 0:
                 raise Error("Requested upstream commit predates or diverges from the previous delivery.")
-            if prior["sourceCommit"] == commit and prior.get("accountSettings") == account:
+            if (prior["sourceCommit"] == commit and prior.get("accountSettings") == account
+                    and prior.get("sourceProfile") == profile):
                 json_replace(output / "build-info.json", prior)
                 print(f"Already current; verified prior APK and signer: {output / prior['artifact']}")
                 return prior
         with tempfile.TemporaryDirectory(prefix=".candidate-", dir=output) as dest:
             pin = prior["signerSha256"] if prior else args.expected_cert_sha256
-            opts = argparse.Namespace(source=source, sdk=sdk, output=Path(dest), expected_cert_sha256=pin)
-            receipt = build(opts, account_overlay=overlay, show_result=False)
+            with feature_profile.checkout(source, commit, bodies) as profiled_source:
+                opts = argparse.Namespace(source=profiled_source, sdk=sdk, output=Path(dest), expected_cert_sha256=pin)
+                receipt = build(opts, account_overlay=overlay, show_result=False, reviewed=(commit, bodies))
             if receipt["sourceCommit"] != commit:
                 raise Error("Upstream checkout moved during the local update; no APK was published.")
             apk = Path(dest) / receipt["artifact"]
             check_packaged_account(apk, tools)
             validate_advance(prior, receipt)
-            receipt.update(channel="limited-local-v1", upstream=UPSTREAM, accountSettings=account)
+            receipt.update(channel="limited-local-v1", upstream=UPSTREAM, accountSettings=account, sourceProfile=profile)
             artifact = publish_local(apk, receipt, output, state, prior)
             print(f"Verified local update: {artifact}\nSigner: {receipt['signerSha256']}\nReceipt: {state / 'current.json'}")
             return receipt

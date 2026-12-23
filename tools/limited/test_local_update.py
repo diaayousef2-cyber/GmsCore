@@ -229,7 +229,8 @@ class LocalUpdateTests(unittest.TestCase):
     def test_up_to_date_skip_and_old_upstream_ref_rejected_before_build(self):
         source = self.root / "source"
         source.mkdir()
-        prior = {**receipt(), "accountSettings": {"mode": "already-upstream"}}
+        profile = {"schema": 1, "files": {"one.kt": "34" * 32}}
+        prior = {**receipt(), "accountSettings": {"mode": "already-upstream"}, "sourceProfile": profile}
         args = argparse.Namespace(sdk=self.root, jdk=None, ref="master", expected_cert_sha256=None)
         with mock.patch.object(build, "ROOT", self.root), mock.patch.dict(os.environ, {
                 "LOCALAPPDATA": str(self.state), "XDG_STATE_HOME": str(self.state)}), \
@@ -240,9 +241,19 @@ class LocalUpdateTests(unittest.TestCase):
                 mock.patch.object(build, "android_sdk", return_value=(self.root, self.root)), \
                 mock.patch.object(build, "read_prior", return_value=prior), \
                 mock.patch.object(build, "account_inputs", return_value=(None, prior["accountSettings"])), \
+                mock.patch.object(build.feature_profile, "inputs", return_value=({}, profile)), \
                 mock.patch.object(build, "build") as compile_apk:
             with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(["git"], 0)):
                 build.update_local(args)
+                # An authentic older receipt or a different reviewed profile cannot suppress the update.
+                for old in (None, {"schema": 1, "files": {}}):
+                    if old is None:
+                        prior.pop("sourceProfile", None)
+                    else:
+                        prior["sourceProfile"] = old
+                    with mock.patch.object(build.feature_profile, "checkout", side_effect=build.Error("rebuild requested")), \
+                            self.assertRaisesRegex(build.Error, "rebuild requested"):
+                        build.update_local(args)
             with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(["git"], 1)), \
                     self.assertRaisesRegex(build.Error, "predates or diverges"):
                 build.update_local(args)
