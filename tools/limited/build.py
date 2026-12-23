@@ -424,8 +424,9 @@ def json_replace(path, data):
             f.flush()
             os.fsync(f.fileno())
         os.replace(pending, path)
-    finally:
+    except BaseException:
         pending.unlink(missing_ok=True)
+        raise
 
 
 def read_prior(output, state, tools, pin):
@@ -469,6 +470,8 @@ def publish_local(candidate, receipt, output, state, previous):
     else:
         # Candidate was built on the same filesystem; do not overwrite the old
         # artifact. A crash until the pointer commit still leaves the old APK valid.
+        with candidate.open("r+b") as ready:
+            os.fsync(ready.fileno())
         os.replace(candidate, artifact)
     receipt["artifact"] = name
     if previous is not None:
