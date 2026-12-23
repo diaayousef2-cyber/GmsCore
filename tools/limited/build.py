@@ -26,6 +26,7 @@ LOGIN = "org.microg.gms.auth.login.LoginActivity"
 ACCOUNT_ORIGINAL = "2ae9ef4106f697200515cfbbb56603f57306f3f5400556acad8884428678f12a"
 ACCOUNT_FIXED = "981cb461610ef4d858b8daca8c8d72ed8696f71e4f7e892d8fd6c0b9bdaab2e5"
 ACCOUNT_CHANGE = "98d936832a7058a37f885d11964c59249e29c367"
+VERIFIED_MARKER = "MICROG_VERIFIED_LOCAL_SHA256="
 
 
 class Error(Exception):
@@ -429,27 +430,49 @@ def json_replace(path, data):
         raise
 
 
-def read_prior(output, state, tools, pin):
+def recorded_local(output, state):
+    """Read a bounded local receipt without treating it as fresh APK verification."""
     current = state / "current.json"  # authoritative across clean and reclone
     if not current.exists():
         if (output / "build-info.json").exists() or any(output.glob(f"{PACKAGE}-*.apk")):
             raise Error("Local APKs exist without their durable signer/version receipt. Restore current.json "
                         "from backup or move those APKs aside and start with your known --expected-cert-sha256.")
         return None
-    prior = json.loads(current.read_text(encoding="utf-8"))
+    if current.is_symlink() or not current.is_file():
+        raise Error("The durable receipt is not a regular local file.")
+    with current.open("rb") as f:
+        raw = f.read(65537)
+    if len(raw) > 65536:
+        raise Error("The durable receipt is unexpectedly large. Restore the known receipt.")
+    prior = json.loads(raw.decode("utf-8"))
     if (not isinstance(prior, dict) or prior.get("channel") != "limited-local-v1"
-            or prior.get("upstream") != UPSTREAM or not re.fullmatch("[0-9a-f]{40}", str(prior.get("sourceCommit")))
-            or not re.fullmatch("[0-9a-f]{64}", str(prior.get("signerSha256")))
+            or prior.get("upstream") != UPSTREAM or not isinstance(prior.get("sourceCommit"), str)
+            or not re.fullmatch("[0-9a-f]{40}", prior["sourceCommit"])
+            or not isinstance(prior.get("signerSha256"), str) or not re.fullmatch("[0-9a-f]{64}", prior["signerSha256"])
+            or prior.get("package") != PACKAGE or type(prior.get("versionCode")) is not int
+            or not 0 < prior["versionCode"] <= 2147483647
+            or not isinstance(prior.get("versionName"), str) or not 1 <= len(prior["versionName"]) <= 256
+            or any(not c.isprintable() for c in prior["versionName"])
+            or not isinstance(prior.get("buildTools"), str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", prior["buildTools"])
             or prior.get("artifact") != digest_name(prior.get("apkSha256"))):
         raise Error("Malformed durable local update receipt. Restore the receipt; the channel was not reset.")
     apk = output / prior["artifact"]
     if not apk.is_file() or apk.is_symlink():
         raise Error(f"Prior verified APK missing: {apk}. Restore that exact APK from backup; "
                     "the existing signer pin and version were not reset.")
-    checked = verify(apk, tools, pin or prior["signerSha256"])
+    return prior
+
+
+def verify_record(prior, output, tools, pin):
+    checked = verify(output / prior["artifact"], tools, pin or prior["signerSha256"])
     if any(prior.get(k) != v for k, v in checked.items()):
         raise Error("Prior APK does not match the durable receipt. No update was built or installed.")
     return prior
+
+
+def read_prior(output, state, tools, pin):
+    prior = recorded_local(output, state)
+    return verify_record(prior, output, tools, pin) if prior is not None else None
 
 
 def validate_advance(previous, candidate):
@@ -487,23 +510,57 @@ def publish_local(candidate, receipt, output, state, previous):
     return artifact
 
 
-def update_local(args):
-    cache = ROOT / "build"
-    output = cache / "limited-local"
+def local_paths():
+    output = ROOT / "build/limited-local"
     if output.resolve() != output:
         raise Error(f"Refusing redirected local output directory: {output}")
-    output.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
     else:
         base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     state = base / "microG/LimitedServices/local-updates"
+    return output, state
+
+
+def local_sdk(configured):
+    prepared = ROOT / "build/local-sdk"
+    return (configured or (prepared if prepared.is_dir() else None)
+            or os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT"))
+
+
+def verify_local(args):
+    output, state = local_paths()
+    if not state.is_dir():
+        recorded_local(output, state)  # diagnose orphaned output without creating a new channel
+        raise Error("No locally published build yet. Build an update first.")
     with update_java(args.jdk), channel_lock(state):
+        prior = recorded_local(output, state)
+        if prior is None:
+            raise Error("No locally published build yet. Build an update first.")
+        sdk = local_sdk(args.sdk)
+        if not sdk:
+            raise Error("Choose an Android SDK or set ANDROID_HOME to verify the current APK.")
+        tools = Path(sdk).resolve() / "build-tools" / prior["buildTools"]
+        print(f"JDK: {os.environ['JAVA_HOME']}\nBuild Tools: {tools}", flush=True)
+        print("Verifying APK signature, package, version and SHA-256...", flush=True)
+        verify_record(prior, output, tools, args.expected_cert_sha256)
+        print("Checking the compiled Add account route...", flush=True)
+        check_packaged_account(output / prior["artifact"], tools)
+        print(f"Verified local APK: {output / prior['artifact']}")
+        return prior
+
+
+def update_local(args):
+    cache = ROOT / "build"
+    output, state = local_paths()
+    output.mkdir(parents=True, exist_ok=True)
+    with update_java(args.jdk), channel_lock(state):
+        print("Checking official microG upstream...", flush=True)
         source = upstream_source(cache / "limited-local-source", args.ref)
         commit = git_state(source)
         no_local_overrides(source)
-        sdk_root = args.sdk or (cache / "local-sdk" if (cache / "local-sdk").is_dir() else None)
-        sdk, tools = android_sdk(source, sdk_root)
+        sdk, tools = android_sdk(source, local_sdk(args.sdk))
+        print(f"JDK: {os.environ.get('JAVA_HOME', 'PATH')}\nAndroid SDK: {sdk}", flush=True)
         prior = read_prior(output, state, tools, args.expected_cert_sha256)
         overlay, account = account_inputs(source)
         if prior:
@@ -514,7 +571,7 @@ def update_local(args):
             if prior["sourceCommit"] == commit and prior.get("accountSettings") == account:
                 json_replace(output / "build-info.json", prior)
                 print(f"Already current; verified prior APK and signer: {output / prior['artifact']}")
-                return
+                return prior
         with tempfile.TemporaryDirectory(prefix=".candidate-", dir=output) as dest:
             pin = prior["signerSha256"] if prior else args.expected_cert_sha256
             opts = argparse.Namespace(source=source, sdk=sdk, output=Path(dest), expected_cert_sha256=pin)
@@ -527,6 +584,7 @@ def update_local(args):
             receipt.update(channel="limited-local-v1", upstream=UPSTREAM, accountSettings=account)
             artifact = publish_local(apk, receipt, output, state, prior)
             print(f"Verified local update: {artifact}\nSigner: {receipt['signerSha256']}\nReceipt: {state / 'current.json'}")
+            return receipt
 
 
 def main():
@@ -542,11 +600,15 @@ def main():
         p.add_argument("--sdk", type=Path)
         p.add_argument("--output", type=Path, help="dedicated artifact directory (default: build/limited-preview)")
         p.add_argument("--expected-cert-sha256", help="optional known signer digest (64 hex digits)")
-    p = subs.add_parser("update-local", help="build a verified update from official upstream, retaining the local signer")
-    p.add_argument("--ref", default="master", help="master, upstream release tag, or full upstream commit")
-    p.add_argument("--jdk", type=Path, help="JDK 17 home for this command only")
-    p.add_argument("--sdk", type=Path, help="Android SDK (default: build/local-sdk when present, else ANDROID_HOME)")
-    p.add_argument("--expected-cert-sha256", help="optional out-of-band pin; cannot replace an existing signer")
+    for name, help_text in (("update-local", "build a verified update from official upstream, retaining the local signer"),
+                            ("verify-local", "verify the published local APK and account route offline")):
+        p = subs.add_parser(name, help=help_text)
+        if name == "update-local":
+            p.add_argument("--ref", default="master", help="master, upstream release tag, or full upstream commit")
+        p.add_argument("--jdk", type=Path, help="JDK 17 home for this command only")
+        p.add_argument("--sdk", type=Path, help="Android SDK (default: build/local-sdk when present, else ANDROID_HOME)")
+        p.add_argument("--expected-cert-sha256", help="optional out-of-band pin; cannot replace an existing signer")
+        p.add_argument("--report-digest", action="store_true", help="also emit a machine-readable verified APK SHA-256")
     p = subs.add_parser("sdk-packages", help="print the exact SDK packages required by the source checkout")
     p.add_argument("--source", type=Path, default=Path.cwd())
     p = subs.add_parser("verify", help="check an existing Limited Services APK, without source attribution")
@@ -558,8 +620,10 @@ def main():
         build(args)
     elif args.action == "build-upstream":
         upstream_build(args)
-    elif args.action == "update-local":
-        update_local(args)
+    elif args.action in ("update-local", "verify-local"):
+        receipt = update_local(args) if args.action == "update-local" else verify_local(args)
+        if args.report_digest:
+            print(VERIFIED_MARKER + receipt["apkSha256"])
     elif args.action == "sdk-packages":
         api, version = sdk_versions(args.source)
         print(f"platforms;android-{api}\nbuild-tools;{version}")

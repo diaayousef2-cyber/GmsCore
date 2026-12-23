@@ -4,11 +4,19 @@ This helper builds microG's existing **Limited Services** user flavor, `org.micr
 
 ## Maintain the local, rootless build on Windows
 
+**Double-click `microG Manager.pyw` in the root of the checkout.** The manager opens without a console and uses the same updater as the command below. It needs Python 3.9+ with Tcl/Tk (included in the standard Windows installer). If Windows hasn't associated `.pyw` files, choose **Open with → Python (windowed)**, or run `pyw -3 "microG Manager.pyw"`.
+
+- **Build / update** fetches the latest official source, or the release tag/full commit you select. **Toolchain** lets you override the detected JDK and Android SDK folders for the current session. **Activity** shows live output and elapsed time; only the latest 500 lines are kept in memory.
+- **Verify APK** works offline. It checks the actual APK against the durable receipt (signer, SHA-256, package, version and SDK), then checks the compiled Add account route. **Recorded** means that a receipt was found, not that the APK was just checked. A successful check changes it to **Verified**. **Open folder** opens the published APK's directory; **Copy details** includes both full SHA-256 fingerprints.
+- **Refresh** rereads the saved receipt after an external command or a repair. Closing during work offers to close once it finishes. The manager does not install, uninstall, contact a device, change Windows settings, or write a persistent log.
+
 From this fork, with Git, Python 3.9+, JDK 17 and the Android SDK available:
 
 ```powershell
 python -B tools/limited/build.py update-local
 ```
+
+For the same offline verification from a terminal, use `python -B tools/limited/build.py verify-local`.
 
 The command fetches the latest **official microG master**, not this fork's moving branch. It uses the prepared SDK at `build\local-sdk` when present; use `--sdk "D:\Android SDK"` to override. Without that directory it uses `ANDROID_HOME` or `ANDROID_SDK_ROOT`. To choose a release or full official commit, add e.g. `--ref v0.3.19.252432`. No device, sign-in, ADB, ReVanced installation, or uninstall is part of the updater.
 

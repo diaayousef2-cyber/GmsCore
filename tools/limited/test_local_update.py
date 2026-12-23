@@ -31,7 +31,8 @@ def receipt(data=b"apk", version=1):
     h = hashlib.sha256(data).hexdigest()
     return {"apkSha256": h, "versionCode": version, "versionName": "v", "signerSha256": PIN,
             "sourceCommit": COMMIT, "upstream": build.UPSTREAM, "channel": "limited-local-v1",
-            "artifact": build.digest_name(h), "package": build.PACKAGE, "minSdk": 19, "targetSdk": 29}
+            "artifact": build.digest_name(h), "package": build.PACKAGE, "minSdk": 19, "targetSdk": 29,
+            "buildTools": "35.0.0"}
 
 
 class LocalUpdateTests(unittest.TestCase):
