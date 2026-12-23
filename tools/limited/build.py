@@ -92,17 +92,28 @@ def manifest_info(text):
     attrs = dict(re.findall(r"(\w+)='([^']*)'", package[0]))
     if attrs.get("name") != PACKAGE:
         raise Error(f"Expected {PACKAGE}, got {attrs.get('name')!r}.")
-    def sdk(field):
-        items = re.findall(rf"^{field}:'([0-9]+)'$", text, re.MULTILINE)
-        if len(items) != 1:
-            raise Error(f"Missing or unrecognized {field}.")
-        return int(items[0])
-    minimum, target = sdk("sdkVersion"), sdk("targetSdkVersion")
+    # AAPT2 renamed sdkVersion to minSdkVersion (AOSP d228691c8c4e).
+    # Either spelling is valid, never two declarations, even if they agree.
+    levels = {}
+    for line in text.splitlines():
+        name = re.match(r"^(sdkVersion|minSdkVersion|targetSdkVersion|maxSdkVersion)\b", line)
+        if not name:
+            continue
+        field = name[1] if name[1] != "sdkVersion" else "minSdkVersion"
+        value = re.fullmatch(r":'([0-9]+)'", line[name.end():])
+        if not value:
+            raise Error(f"Invalid aapt2 SDK declaration: {line[:100]!r}; expected a numeric API level.")
+        if field in levels:
+            raise Error(f"Duplicate aapt2 {field} declaration; refusing ambiguous metadata.")
+        levels[field] = int(value[1])
+    for field in ("minSdkVersion", "targetSdkVersion"):
+        if field not in levels:
+            raise Error(f"Missing aapt2 {field}; recognized SDK fields: {', '.join(levels) or 'none'}.")
+    minimum, target = levels["minSdkVersion"], levels["targetSdkVersion"]
     if not 1 <= minimum <= DEVICE_API or target < minimum:
         raise Error(f"Incompatible APK: minSdk={minimum}, targetSdk={target}; need Android 12.")
-    max_sdk = re.findall(r"^maxSdkVersion:'([^']+)'$", text, re.MULTILINE)
-    if max_sdk and (len(max_sdk) != 1 or not max_sdk[0].isdigit() or int(max_sdk[0]) < DEVICE_API):
-        raise Error(f"Incompatible maxSdkVersion: {max_sdk}.")
+    if "maxSdkVersion" in levels and levels["maxSdkVersion"] < DEVICE_API:
+        raise Error(f"Incompatible maxSdkVersion: {levels['maxSdkVersion']}; need Android 12.")
     if not attrs.get("versionName") or not attrs.get("versionCode", "").isdigit():
         raise Error("Missing or invalid APK version metadata.")
     return {"package": PACKAGE, "minSdk": minimum, "targetSdk": target,

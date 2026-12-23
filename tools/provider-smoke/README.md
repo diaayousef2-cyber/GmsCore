@@ -35,6 +35,12 @@ A pass requires explicit `verdict=PASS` and successful instrumentation completio
 
 The test app can be removed explicitly from the selected test device: `adb -s emulator-5554 uninstall io.github.diaayousef2.gmsprobe`. This is never automatic and does not touch provider data.
 
+## GitHub Actions Android 12 device test
+
+After **Build upstream Limited Services preview** verifies its APK, its **Android 12 AOSP / ordinary service binding** job downloads that same run's artifact, verifies the APK against its build receipt and starts a fresh API 31 AOSP x86_64 emulator with hardware acceleration. No Google services, store, or provider may be present at baseline. It first requires the probe to fail specifically because the provider is absent. It then installs the exact APK as an ordinary user app, with no elevated Android permissions, and requires a successful connection through the same probe.
+
+Open the run's **android12-binding-evidence** artifact for the build receipt, image fingerprint, expected negative control, install output, and positive Binder result with caller and provider UIDs. A green build without a green Android job is not runtime verification. No user device, proprietary app, Google account or sign-in is used; the result covers this one endpoint only.
+
 ## Protocol references
 
 - [Upstream GeoData service declaration](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-core/src/main/AndroidManifest.xml#L251-L256)

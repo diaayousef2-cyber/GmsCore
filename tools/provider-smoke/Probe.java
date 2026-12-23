@@ -54,7 +54,9 @@ public final class Probe extends Instrumentation {
 
     private PackageInfo identity(PackageManager pm, byte[] cert) throws Exception {
         PackageInfo pi = pm.getPackageInfo(PROVIDER, PackageManager.GET_SIGNING_CERTIFICATES);
-        require(pi.applicationInfo != null && pi.applicationInfo.uid != Process.myUid(), "Not a separate app UID");
+        require(pi.applicationInfo != null && Process.isApplicationUid(Process.myUid())
+                && Process.isApplicationUid(pi.applicationInfo.uid)
+                && pi.applicationInfo.uid != Process.myUid(), "Expected separate application UIDs");
         require((pi.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) == 0, "Provider is a system app");
         require(pi.signingInfo != null, "No OS signing information");
         Signature[] signers = pi.signingInfo.getApkContentsSigners();
@@ -69,7 +71,14 @@ public final class Probe extends Instrumentation {
         Context ctx = getTargetContext();
         PackageManager pm = ctx.getPackageManager();
         byte[] cert = pin("cert");
-        PackageInfo pi = identity(pm, cert);
+        PackageInfo pi;
+        try {
+            pi = identity(pm, cert);
+        } catch (PackageManager.NameNotFoundException absent) {
+            // Only initial lookup may satisfy the disposable emulator's absent-provider control.
+            result.putString("failureReason", "provider_not_visible");
+            throw absent;
+        }
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (FileInputStream input = new FileInputStream(pi.applicationInfo.sourceDir)) {
             byte[] buffer = new byte[64 * 1024];
@@ -114,6 +123,8 @@ public final class Probe extends Instrumentation {
             result.putString("component", expected.flattenToShortString());
             result.putString("descriptor", desc);
             result.putString("providerVersion", String.valueOf(pi.getLongVersionCode()));
+            result.putString("clientUid", String.valueOf(Process.myUid()));
+            result.putString("providerUid", String.valueOf(pi.applicationInfo.uid));
         } finally {
             ipc.shutdownNow();
             if (bound) ctx.unbindService(sc);

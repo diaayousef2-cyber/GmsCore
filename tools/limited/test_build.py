@@ -9,8 +9,13 @@ from unittest.mock import patch
 import build
 
 
-BADGING = ("package: name='org.microg.gms' versionCode='252432038' versionName='0.3.19.252432-user'\n"
-           "sdkVersion:'19'\ntargetSdkVersion:'29'\n")
+# Leading records from the official v0.3.19.252432 Limited Services APK,
+# dumped with Android build-tools 34 (AAPT2 10229193) and AAPT2 12006047.
+BADGING = ("package: name='org.microg.gms' versionCode='252432038' versionName='0.3.19.252432-user'"
+           " platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35'"
+           " compileSdkVersionCodename='15'\nsdkVersion:'19'\ntargetSdkVersion:'29'\n"
+           "uses-permission: name='com.google.android.gms.locationsharingreporter.periodic.STATUS_UPDATE'\n")
+MODERN_BADGING = BADGING.replace("\nsdkVersion:", "\nminSdkVersion:")
 SIGNER = "12" * 32
 SIGNERS = f"Signer #1 certificate SHA-256 digest: {SIGNER}\n"
 TASK = "assembleMapboxUserDebug"
@@ -41,6 +46,28 @@ class PreviewTests(unittest.TestCase):
                         BADGING * 2, BADGING.replace("versionName=", "other=")]:
             with self.subTest(invalid=invalid), self.assertRaises(build.Error):
                 build.manifest_info(invalid)
+
+    def test_aapt2_old_and_new_labels_report_identical_sdk_limits(self):
+        expected = {"package": "org.microg.gms", "minSdk": 19, "targetSdk": 29,
+                    "versionName": "0.3.19.252432-user", "versionCode": 252432038}
+        for dump in [BADGING, MODERN_BADGING, MODERN_BADGING.replace("\n", "\r\n")]:
+            with self.subTest(dump=dump):
+                self.assertEqual(build.manifest_info(dump), expected)
+        self.assertEqual(build.manifest_info(MODERN_BADGING + "maxSdkVersion:'31'")["minSdk"], 19)
+
+    def test_aapt2_rejects_missing_conflicting_or_malformed_bounds(self):
+        for bad in [MODERN_BADGING.replace("minSdkVersion:'19'\n", ""),
+                    MODERN_BADGING.replace("targetSdkVersion:'29'\n", ""),
+                    MODERN_BADGING.replace("minSdkVersion:'19'", "minSdkVersion:'32'"),
+                    MODERN_BADGING.replace("targetSdkVersion:'29'", "targetSdkVersion:'18'"),
+                    MODERN_BADGING.replace("minSdkVersion:'19'", "minSdkVersion:'Preview'"),
+                    MODERN_BADGING + "sdkVersion:'19'", MODERN_BADGING + "sdkVersion:'32'",
+                    MODERN_BADGING + "minSdkVersion:'19'", MODERN_BADGING + "targetSdkVersion:'29'",
+                    MODERN_BADGING + "maxSdkVersion:'30'", MODERN_BADGING + "maxSdkVersion:''",
+                    MODERN_BADGING + "maxSdkVersion:garbled", MODERN_BADGING + "maxSdkVersion '40'",
+                    MODERN_BADGING + "maxSdkVersion:'35'\nmaxSdkVersion:'30'"]:
+            with self.subTest(bad=bad), self.assertRaises(build.Error):
+                build.manifest_info(bad)
 
     def test_signer_and_pin(self):
         self.assertEqual(build.signer_digest(SIGNERS, SIGNER), SIGNER)
